@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>3D Spaced Sunflower System</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #060606; font-family: 'Courier New', Courier, monospace; color: #00ccff; }
+        #video-input { 
+            position: absolute; top: 10px; right: 10px; width: 150px; 
+            border: 1px solid #222; transform: scaleX(-1); border-radius: 8px; opacity: 0.7;
+        }
+        #stats { position: absolute; top: 20px; left: 20px; font-size: 18px; letter-spacing: 1px; }
+    </style>
+</head>
+<body>
+    <div id="stats">
+        GROWTH_ENGINE: <span id="g-val">0.00</span><br>
+        BLOOM_PHASE: <span id="b-val">0.00</span>
+    </div>
+    <video id="video-input" autoplay playsinline></video>
+    <div id="container"></div>
+
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script type="importmap">
+        { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js", "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/" } }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+        import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+        import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+        const video = document.getElementById('video-input');
+
+        // --- SCENE SETUP ---
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.getElementById('container').appendChild(renderer.domElement);
+
+        const composer = new EffectComposer(renderer);
+        composer.addPass(new RenderPass(scene, camera));
+        const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.2, 0.4, 0.85);
+        composer.addPass(bloom);
+
+        camera.position.set(0, 8, 20);
+
+        // --- GENERATIVE STRUCTURE ---
+        const branches = [];
+        const flowerUnits = [];
+        const plant = new THREE.Group();
+        scene.add(plant);
+
+        function createSunflower() {
+            const group = new THREE.Group();
+            // Seed Center
+            const center = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.5, 0.4, 0.2, 12),
+                new THREE.MeshBasicMaterial({ color: 0x1a0d00 })
+            );
+            center.rotation.x = Math.PI / 2;
+            group.add(center);
+
+            // Petal Layers
+            const petals = new THREE.Group();
+            for(let i=0; i<16; i++) {
+                const p = new THREE.Mesh(
+                    new THREE.ConeGeometry(0.15, 1.4, 3),
+                    new THREE.MeshBasicMaterial({ color: 0xffaa00 })
+                );
+                const angle = (i / 16) * Math.PI * 2;
+                p.rotation.z = angle;
+                p.position.set(Math.cos(angle) * 0.3, Math.sin(angle) * 0.3, 0);
+                petals.add(p);
+            }
+            group.add(petals);
+            return { group, petals };
+        }
+
+        function grow(pos, dir, len, depth) {
+            if (depth > 4) { // Increased depth for more branches
+                const sf = createSunflower();
+                sf.group.position.copy(pos);
+                plant.add(sf.group);
+                flowerUnits.push(sf);
+                return;
+            }
+
+            const end = pos.clone().add(dir.clone().multiplyScalar(len));
+            const geo = new THREE.CylinderGeometry(0.04, 0.07, len, 6);
+            geo.translate(0, len/2, 0);
+            const mat = new THREE.MeshBasicMaterial({ color: 0x00ccff }); // Blue Stems
+            const mesh = new THREE.Mesh(geo, mat);
+            
+            mesh.position.copy(pos);
+            mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+            plant.add(mesh);
+            branches.push({ mesh, baseLen: len });
+
+            // Branching with wider 3D separation to prevent overlapping
+            const branchCount = 2;
+            for(let i=0; i < branchCount; i++) {
+                const nextDir = dir.clone();
+                // Use spherical math to ensure branches move away from each other
+                const lateralOffset = (i === 0 ? 0.8 : -0.8);
+                nextDir.applyAxisAngle(new THREE.Vector3(0, 0, 1), lateralOffset);
+                nextDir.applyAxisAngle(new THREE.Vector3(0, 1, 0), (Math.random() - 0.5) * 2);
+                nextDir.normalize();
+                grow(end, nextDir, len * 0.72, depth + 1);
+            }
+        }
+
+        grow(new THREE.Vector3(0, -6, 0), new THREE.Vector3(0, 1, 0), 6, 0);
+
+        // --- TRACKING ---
+        const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+        hands.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.6 });
+
+        hands.onResults(res => {
+            let growth = 0.2, bloomVal = 0.0;
+            if (res.multiHandLandmarks) {
+                res.multiHandLandmarks.forEach((pts, i) => {
+                    const isRight = res.multiHandedness[i].label === "Right";
+                    const dist = Math.hypot(pts[4].x - pts[8].x, pts[4].y - pts[8].y);
+                    const v = Math.min(Math.max((dist - 0.05) / 0.25, 0), 1);
+                    // Triangles removed per request
+                    if (isRight) growth = v; else bloomVal = v;
+                });
+            }
+
+            document.getElementById('g-val').innerText = growth.toFixed(2);
+            document.getElementById('b-val').innerText = bloomVal.toFixed(2);
+
+            branches.forEach(br => br.mesh.scale.y = 0.2 + (growth * 1.2));
+            flowerUnits.forEach(sf => {
+                sf.petals.scale.setScalar(bloomVal * 1.6);
+                sf.group.lookAt(camera.position); 
+            });
+        });
+
+        const cam = new Camera(video, {
+            onFrame: async () => { await hands.send({image: video}); },
+            width: 640, height: 480
+        });
+        cam.start();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            plant.rotation.y += 0.0015; // Slow rotation to see 3D separation
+            composer.render();
+        }
+        animate();
+    </script>
+</body>
+</html>
